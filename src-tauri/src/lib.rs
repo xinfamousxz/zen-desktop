@@ -67,6 +67,12 @@ pub fn run() {
                 .resizable(true)
                 .build()?;
 
+            // Windows: grant mic/camera permission requests from the
+            // webview, or WebView2 silently denies getUserMedia and
+            // voice/video calls join muted with no camera.
+            #[cfg(windows)]
+            grant_media_permissions(&window);
+
             #[cfg(desktop)]
             {
                 setup_tray(app)?;
@@ -216,4 +222,43 @@ async fn check_for_updates_inner(app: &tauri::AppHandle) -> Result<String, Strin
 #[cfg(not(desktop))]
 async fn check_for_updates_inner(_app: &tauri::AppHandle) -> Result<String, String> {
     Ok("Updates on Android come from a new APK.".to_string())
+}
+
+/// Windows (WebView2): auto-allow microphone and camera permission
+/// requests so `getUserMedia` works in voice/video calls. Without a
+/// `PermissionRequested` handler WebView2 denies media capture by
+/// default (no prompt is ever shown), so calls joined muted and the
+/// camera/screen share never started. The app only loads the hosted
+/// Zen origin (or the bundled pre-load page), so granting mic/camera
+/// here matches what the browser build asks the user for; the OS-level
+/// Windows privacy toggles still apply on top. Other permission kinds
+/// keep WebView2's default handling.
+#[cfg(windows)]
+fn grant_media_permissions(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    };
+    use webview2_com::PermissionRequestedEventHandler;
+
+    let _ = window.with_webview(|webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let mut token = 0i64;
+        let _ = core.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                    || kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                {
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    });
 }
